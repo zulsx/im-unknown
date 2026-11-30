@@ -102,4 +102,82 @@ class TitanBot extends Client {
 
       startupLog('Loading commands...');
       await loadCommands(this);
-      startupLog(`Commands loaded: ${this.commands
+      startupLog(`Commands loaded: ${this.commands.size}`);
+
+      startupLog('Loading handlers...');
+      await this.loadHandlers();
+      startupLog('Handlers loaded');
+
+      initializeMusic(this);
+
+      startupLog('Logging into Discord...');
+      await this.login(this.config.bot.token);
+      startupLog('Discord login successful');
+
+      this.setupVoiceMasterListeners();
+      startupLog('VoiceMaster listeners attached');
+
+      startupLog('Registering slash commands globally...');
+      await this.registerCommands();
+      startupLog('Slash commands registration complete');
+
+      const databaseMode = dbStatus.isDegraded
+        ? 'Optional in-memory mode (data resets after restart)'
+        : 'Connected (persistent data enabled)';
+      const handlerSummary = `${this.buttons.size} buttons, ${this.selectMenus.size} menus, ${this.modals.size} modals`;
+      startupLog(
+        `ONLINE ✅ | ${this.commands.size} commands loaded | ${handlerSummary} | Database: ${databaseMode}`
+      );
+
+      this.setupCronJobs();
+    } catch (error) {
+      logger.error('Failed to start bot:', error);
+      process.exit(1);
+    }
+  }
+
+  startWebServer() {
+    const app = express();
+    const configuredPort = Number(this.config.api?.port || process.env.PORT || 3000);
+    const maxPortRetryAttempts = Number(process.env.PORT_RETRY_ATTEMPTS || 5);
+    const host = process.env.WEB_HOST || '0.0.0.0';
+    const corsOrigin = this.config.api?.cors?.origin || '*';
+
+    app.use((req, res, next) => {
+      const allowedOrigins = Array.isArray(corsOrigin) ? corsOrigin : [corsOrigin];
+      const origin = req.headers.origin;
+
+      if (allowedOrigins.includes('*') || allowedOrigins.includes(origin)) {
+        res.header('Access-Control-Allow-Origin', origin || '*');
+      }
+      res.header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      res.header('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+
+      if (req.method === 'OPTIONS') {
+        return res.sendStatus(200);
+      }
+      next();
+    });
+
+    const requestCounts = new Map();
+    const windowMs = this.config.api?.rateLimit?.windowMs || 60000;
+    const maxRequests = this.config.api?.rateLimit?.max || 100;
+
+    app.use((req, res, next) => {
+      const ip = req.ip;
+      const now = Date.now();
+      const windowStart = now - windowMs;
+
+      if (!requestCounts.has(ip)) {
+        requestCounts.set(ip, []);
+      }
+
+      const times = requestCounts.get(ip).filter(t => t > windowStart);
+
+      if (times.length >= maxRequests) {
+        return res.status(429).json({ error: 'Too many requests' });
+      }
+
+      times.push(now);
+      requestCounts.set(ip, times);
+      next();
