@@ -15,12 +15,12 @@ function getSubcommandInfo(commandData) {
     
     if (commandData.options) {
         for (const option of commandData.options) {
-if (option.type === 1) {
+            if (option.type === 1) {
                 subcommands.push(option.name);
-} else if (option.type === 2) {
+            } else if (option.type === 2) {
                 if (option.options) {
                     for (const subOption of option.options) {
-if (subOption.type === 1) {
+                        if (subOption.type === 1) {
                             subcommands.push(`${option.name}/${subOption.name}`);
                         }
                     }
@@ -83,7 +83,6 @@ export async function loadCommands(client) {
             
             if (!uniqueCommandNames.has(primaryCommandName)) {
                 uniqueCommandNames.add(primaryCommandName);
-                
                 client.commands.set(primaryCommandName, command);
             }
             
@@ -99,15 +98,6 @@ export async function loadCommands(client) {
             logger.error(`Error loading command from ${filePath}:`, error);
         }
     }
-    
-    const commandsWithSubcommands = Array.from(client.commands.values()).filter(cmd => {
-        const subcommands = getSubcommandInfo(cmd.data.toJSON());
-        return subcommands.length > 0;
-    });
-    
-    const totalSubcommands = commandsWithSubcommands.reduce((total, cmd) => {
-        return total + getSubcommandInfo(cmd.data.toJSON()).length;
-    }, 0);
     
     const uniqueCommands = new Set();
     for (const [name, command] of client.commands.entries()) {
@@ -230,9 +220,23 @@ function prepareCommandsForRegistration(commands) {
         return commands;
     }
 
-    logger.warn(`Command count (${commands.length}) exceeds Discord limit (${MAX_COMMANDS}), truncating...`);
-    const truncated = commands.slice(0, MAX_COMMANDS);
-    logger.info(`Truncated to ${truncated.length} commands for registration`);
+    logger.warn(`Command count (${commands.length}) exceeds Discord limit (${MAX_COMMANDS}), prioritizing essential commands...`);
+
+    // Prioritize essential commands so they are never truncated
+    const essentialCommands = ['welcome', 'help', 'configwizard', 'greet', 'settings'];
+    
+    const sortedCommands = [...commands].sort((a, b) => {
+        const aIndex = essentialCommands.indexOf(a.name);
+        const bIndex = essentialCommands.indexOf(b.name);
+
+        if (aIndex !== -1 && bIndex !== -1) return aIndex - bIndex;
+        if (aIndex !== -1) return -1;
+        if (bIndex !== -1) return 1;
+        return 0;
+    });
+
+    const truncated = sortedCommands.slice(0, MAX_COMMANDS);
+    logger.info(`Truncated to ${truncated.length} commands for registration (essential commands prioritized)`);
     return truncated;
 }
 
@@ -245,22 +249,32 @@ async function registerGlobalCommands(client, clientId, commands, totalSubcomman
         throw new Error('Discord REST client is not available for slash command registration');
     }
 
-    logger.info(`Preparing to register ${totalSubcommands + commands.length} commands globally`);
+    logger.info(`Preparing to register ${totalSubcommands + commands.length} commands`);
     logger.info('Validating commands before registration...');
     validateCommands(commands);
     logger.info('Command validation passed');
 
-    const commandsToRegister = prepareCommandsForRegistration(commands);
+    const targetGuildId = process.env.GUILD_ID || botConfig.commands?.guildId;
 
-    if (botConfig.commands?.deleteCommands) {
-        logger.info('Clearing existing global commands before registration...');
-        await client.rest.put(`/applications/${clientId}/commands`, { body: [] });
+    if (targetGuildId) {
+        logger.info(`Registering all ${commands.length} commands to Guild ID: ${targetGuildId}...`);
+        await client.rest.put(
+            `/applications/${clientId}/guilds/${targetGuildId}/commands`,
+            { body: commands }
+        );
+        logger.info(`Successfully registered all ${commands.length} guild commands to test server!`);
+    } else {
+        const commandsToRegister = prepareCommandsForRegistration(commands);
+
+        if (botConfig.commands?.deleteCommands) {
+            logger.info('Clearing existing global commands before registration...');
+            await client.rest.put(`/applications/${clientId}/commands`, { body: [] });
+        }
+
+        logger.info(`Registering ${commandsToRegister.length} global commands...`);
+        await client.rest.put(`/applications/${clientId}/commands`, { body: commandsToRegister });
+        logger.info(`Successfully registered ${commandsToRegister.length} global commands`);
     }
-
-    logger.info(`Registering ${commandsToRegister.length} global commands...`);
-    await client.rest.put(`/applications/${clientId}/commands`, { body: commandsToRegister });
-    logger.info(`Successfully registered ${commandsToRegister.length} global commands`);
-    logger.info('Global commands may take up to an hour to appear in all servers on first deploy');
 }
 
 export async function registerCommands(client, options = {}) {
