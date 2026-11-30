@@ -5,7 +5,6 @@ import { fileURLToPath } from 'url';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-// Adjust path if your project root is two levels up from src/commands/Moderation/
 const DATA_FILE = path.join(__dirname, '../../../jailed_users.json');
 
 function loadJailData() {
@@ -134,36 +133,4 @@ export async function execute(interaction) {
     delete jailData[member.id];
     saveJailData(jailData);
 
-    return interaction.editReply(
-      `**${member.user.tag}** has been unjailed and their previous roles were restored.`
-    );
-  }
-
-  const currentRoleIds = member.roles.cache
-    .filter(
-      (role) =>
-        role.id !== guild.id &&
-        role.position < botMember.roles.highest.position &&
-        !role.managed
-    )
-    .map((role) => role.id);
-
-  jailData[member.id] = currentRoleIds;
-  saveJailData(jailData);
-
-  await lockDownChannelsForRole(guild, jailRole);
-
-  try {
-    await member.roles.set([jailRole]);
-    return interaction.editReply(
-      `**${member.user.tag}** has been jailed. They can now only see \`#jail\`.`
-    );
-  } catch (error) {
-    console.error('Error jailing user:', error);
-    return interaction.editReply(
-      'Failed to jail user. Check my role position and Manage Roles permission.'
-    );
-  }
-}
-
-export default { data, execute };
+    return interaction.editReply('**ok.**');
