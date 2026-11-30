@@ -260,4 +260,27 @@ export async function handleVoiceInteraction(interaction) {
             ephemeral: true,
           });
         }
-        const modal = new ModalBuilder()
+        const modal = new ModalBuilder()const newName = interaction.fields.getTextInputValue("vm_new_name").trim();
+    if (!newName) {
+      return interaction.reply({
+        embeds: [greyConfirmEmbed("Channel name cannot be empty.")],
+        ephemeral: true,
+      });
+    }
+
+    await vc.setName(newName);
+    return interaction.reply({
+      embeds: [greyConfirmEmbed(`Renamed voice channel to **${newName}**.`)],
+      ephemeral: true,
+    });
+  }
+}
+
+export default {
+  data,
+  execute,
+  tempChannels,
+  guildConfigs,
+  handleVoiceStateUpdate,
+  handleVoiceInteraction,
+};
