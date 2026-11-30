@@ -128,4 +128,77 @@ export async function execute(interaction) {
   }
 
   const jailRole = guild.roles.cache.find(
-    (role) => role.name.toLowerCase()
+    (role) => role.name.toLowerCase() === 'jailed'
+  );
+  if (!jailRole) {
+    return interaction.editReply(
+      'Please create a role named `Jailed` in your server first.'
+    );
+  }
+
+  if (jailRole.position >= botMember.roles.highest.position) {
+    return interaction.editReply(
+      'My highest role must be above the `Jailed` role.'
+    );
+  }
+
+  const jailData = loadJailData();
+  const isJailed =
+    member.roles.cache.has(jailRole.id) || Boolean(jailData[member.id]);
+
+  if (isJailed) {
+    const savedRoleIds = jailData[member.id] || [];
+
+    await member.roles.remove(jailRole).catch(console.error);
+
+    const rolesToRestore = savedRoleIds.filter((roleId) => {
+      const role = guild.roles.cache.get(roleId);
+      return (
+        role &&
+        role.id !== guild.id &&
+        role.position < botMember.roles.highest.position &&
+        !role.managed
+      );
+    });
+
+    if (rolesToRestore.length > 0) {
+      await member.roles.add(rolesToRestore).catch(console.error);
+    }
+
+    delete jailData[member.id];
+    saveJailData(jailData);
+
+    return interaction.editReply('**ok.**');
+  }
+
+  const currentRoleIds = member.roles.cache
+    .filter(
+      (role) =>
+        role.id !== guild.id &&
+        role.position < botMember.roles.highest.position &&
+        !role.managed
+    )
+    .map((role) => role.id);
+
+  jailData[member.id] = currentRoleIds;
+  saveJailData(jailData);
+
+  await lockDownChannelsForRole(guild, jailRole);
+
+  try {
+    await member.roles.set([jailRole]);
+    return interaction.editReply('**ok.**');
+  } catch (error) {
+    console.error('Error jailing user:', error);
+    return interaction.editReply(
+      'Failed to jail user. Check my role position and Manage Roles permission.'
+    );
+  }
+}
+
+export default {
+  name: 'jail',
+  description: 'Jails or unjails a member and saves/restores their roles.',
+  data,
+  execute,
+};
