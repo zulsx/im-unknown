@@ -13,9 +13,7 @@ import {
 
 const GREY_ACCENT = 0x2b2d31;
 
-// channelId -> { ownerId, guildId }
 export const tempChannels = new Map();
-// guildId -> { categoryId, interfaceChannelId, triggerChannelId }
 export const guildConfigs = new Map();
 
 function buildInterfaceEmbed() {
@@ -131,9 +129,7 @@ export async function execute(interaction) {
       ],
     });
   }
-}
-
-export async function handleVoiceStateUpdate(oldState, newState) {
+}export async function handleVoiceStateUpdate(oldState, newState) {
   const guild = newState.guild || oldState.guild;
   if (!guild) return;
 
@@ -260,7 +256,118 @@ export async function handleVoiceInteraction(interaction) {
             ephemeral: true,
           });
         }
-        const modal = new ModalBuilder()const newName = interaction.fields.getTextInputValue("vm_new_name").trim();
+        const modal = new ModalBuilder()
+          .setCustomId(`vm_rename_modal_${vc.id}`)
+          .setTitle("Rename Voice Channel");
+
+        const input = new TextInputBuilder()
+          .setCustomId("vm_new_name")
+          .setLabel("New channel name")
+          .setStyle(TextInputStyle.Short)
+          .setMinLength(1)
+          .setMaxLength(100)
+          .setRequired(true);
+
+        modal.addComponents(new ActionRowBuilder().addComponents(input));
+        return interaction.showModal(modal);
+      }case "vm_claim": {
+        const ownerStillInVc = vc.members.has(meta.ownerId);
+        if (ownerStillInVc) {
+          return interaction.reply({
+            embeds: [greyConfirmEmbed("The current owner is still in this voice channel.")],
+            ephemeral: true,
+          });
+        }
+        meta.ownerId = interaction.user.id;
+        tempChannels.set(vc.id, meta);
+        await vc.permissionOverwrites.edit(interaction.user.id, {
+          Connect: true,
+          Speak: true,
+          MoveMembers: true,
+          ManageChannels: true,
+        });
+        return interaction.reply({
+          embeds: [greyConfirmEmbed(`You now own <#${vc.id}>.`)],
+          ephemeral: true,
+        });
+      }
+
+      case "vm_inc": {
+        if (!isOwner) {
+          return interaction.reply({
+            embeds: [greyConfirmEmbed("Only the voice channel owner can change the user limit.")],
+            ephemeral: true,
+          });
+        }
+        const nextLimit = Math.min((vc.userLimit || 0) + 1, 99);
+        await vc.setUserLimit(nextLimit);
+        return interaction.reply({
+          embeds: [greyConfirmEmbed(`User limit set to **${nextLimit || "Unlimited"}**.`)],
+          ephemeral: true,
+        });
+      }
+
+      case "vm_dec": {
+        if (!isOwner) {
+          return interaction.reply({
+            embeds: [greyConfirmEmbed("Only the voice channel owner can change the user limit.")],
+            ephemeral: true,
+          });
+        }
+        const nextLimit = Math.max((vc.userLimit || 0) - 1, 0);
+        await vc.setUserLimit(nextLimit);
+        return interaction.reply({
+          embeds: [greyConfirmEmbed(`User limit set to **${nextLimit || "Unlimited"}**.`)],
+          ephemeral: true,
+        });
+      }
+
+      case "vm_delete": {
+        if (!isOwner) {
+          return interaction.reply({
+            embeds: [greyConfirmEmbed("Only the voice channel owner can delete this channel.")],
+            ephemeral: true,
+          });
+        }
+        tempChannels.delete(vc.id);
+        await interaction.reply({ embeds: [greyConfirmEmbed("Deleting voice channel...")], ephemeral: true });
+        await vc.delete().catch(() => {});
+        return;
+      }
+
+      case "vm_info": {
+        const locked = vc.permissionsFor(everyoneId)?.has(PermissionsBitField.Flags.Connect) === false;
+        const hidden = vc.permissionsFor(everyoneId)?.has(PermissionsBitField.Flags.ViewChannel) === false;
+        const infoEmbed = new EmbedBuilder()
+          .setColor(GREY_ACCENT)
+          .setTitle("Voice Channel Information")
+          .setDescription(
+            [
+              `**Channel:** <#${vc.id}>`,
+              `**Owner:** <@${meta.ownerId}>`,
+              `**Members:** ${vc.members.size}${vc.userLimit ? ` / ${vc.userLimit}` : ""}`,
+              `**Locked:** ${locked ? "Yes" : "No"}`,
+              `**Ghosted:** ${hidden ? "Yes" : "No"}`,
+            ].join("\n")
+          );
+        return interaction.reply({ embeds: [infoEmbed], ephemeral: true });
+      }
+    }
+  }
+
+  if (interaction.isModalSubmit() && interaction.customId.startsWith("vm_rename_modal_")) {
+    const channelId = interaction.customId.replace("vm_rename_modal_", "");
+    const vc = interaction.guild?.channels.cache.get(channelId);
+    const meta = tempChannels.get(channelId);
+
+    if (!vc || !meta || meta.ownerId !== interaction.user.id) {
+      return interaction.reply({
+        embeds: [greyConfirmEmbed("Unable to rename this voice channel.")],
+        ephemeral: true,
+      });
+    }
+
+    const newName = interaction.fields.getTextInputValue("vm_new_name").trim();
     if (!newName) {
       return interaction.reply({
         embeds: [greyConfirmEmbed("Channel name cannot be empty.")],
