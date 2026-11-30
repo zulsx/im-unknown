@@ -63,6 +63,51 @@ function greyConfirmEmbed(text) {
   return new EmbedBuilder().setColor(GREY_ACCENT).setDescription(text);
 }
 
+async function runVoiceMasterSetup(guild, actorId, sendReply) {
+  const category = await guild.channels.create({
+    name: "VoiceMaster",
+    type: ChannelType.GuildCategory,
+  });
+
+  const interfaceChannel = await guild.channels.create({
+    name: "interface",
+    type: ChannelType.GuildText,
+    parent: category.id,
+    permissionOverwrites: [
+      {
+        id: guild.roles.everyone.id,
+        allow: [PermissionsBitField.Flags.ViewChannel],
+        deny: [PermissionsBitField.Flags.SendMessages],
+      },
+    ],
+  });
+
+  const triggerChannel = await guild.channels.create({
+    name: "Join to Create",
+    type: ChannelType.GuildVoice,
+    parent: category.id,
+  });
+
+  guildConfigs.set(guild.id, {
+    categoryId: category.id,
+    interfaceChannelId: interfaceChannel.id,
+    triggerChannelId: triggerChannel.id,
+  });
+
+  await interfaceChannel.send({
+    embeds: [buildInterfaceEmbed()],
+    components: buildInterfaceRows(),
+  });
+
+  return sendReply({
+    embeds: [
+      greyConfirmEmbed(
+        `<@${actorId}>: VoiceMaster interface has been **setup successfully**`
+      ),
+    ],
+  });
+}
+
 export const data = new SlashCommandBuilder()
   .setName("voicemaster")
   .setDescription("VoiceMaster management commands")
@@ -85,50 +130,32 @@ export async function execute(interaction) {
 
   if (subcommand === "setup") {
     await interaction.deferReply({ ephemeral: true });
+    return runVoiceMasterSetup(interaction.guild, interaction.user.id, (payload) =>
+      interaction.editReply(payload)
+    );
+  }
+}
 
-    const category = await interaction.guild.channels.create({
-      name: "VoiceMaster",
-      type: ChannelType.GuildCategory,
-    });
+export async function executePrefix(message, args = []) {
+  if (!message.guild || message.author?.bot) return;
 
-    const interfaceChannel = await interaction.guild.channels.create({
-      name: "interface",
-      type: ChannelType.GuildText,
-      parent: category.id,
-      permissionOverwrites: [
-        {
-          id: interaction.guild.roles.everyone.id,
-          allow: [PermissionsBitField.Flags.ViewChannel],
-          deny: [PermissionsBitField.Flags.SendMessages],
-        },
-      ],
-    });
-
-    const triggerChannel = await interaction.guild.channels.create({
-      name: "Join to Create",
-      type: ChannelType.GuildVoice,
-      parent: category.id,
-    });
-
-    guildConfigs.set(interaction.guild.id, {
-      categoryId: category.id,
-      interfaceChannelId: interfaceChannel.id,
-      triggerChannelId: triggerChannel.id,
-    });
-
-    await interfaceChannel.send({
-      embeds: [buildInterfaceEmbed()],
-      components: buildInterfaceRows(),
-    });
-
-    return interaction.editReply({
-      embeds: [
-        greyConfirmEmbed(
-          `<@${interaction.user.id}>: VoiceMaster interface has been **setup successfully**`
-        ),
-      ],
+  const hasPerm = message.member?.permissions?.has(PermissionsBitField.Flags.ManageChannels);
+  if (!hasPerm) {
+    return message.reply({
+      embeds: [greyConfirmEmbed("You need the **Manage Channels** permission to use this.")],
     });
   }
+
+  const subcommand = args[0]?.toLowerCase() || "setup";
+  if (subcommand !== "setup") {
+    return message.reply({
+      embeds: [greyConfirmEmbed("Usage: `voicemaster setup`")],
+    });
+  }
+
+  return runVoiceMasterSetup(message.guild, message.author.id, (payload) =>
+    message.reply(payload)
+  );
 }export async function handleVoiceStateUpdate(oldState, newState) {
   const guild = newState.guild || oldState.guild;
   if (!guild) return;
@@ -270,7 +297,9 @@ export async function handleVoiceInteraction(interaction) {
 
         modal.addComponents(new ActionRowBuilder().addComponents(input));
         return interaction.showModal(modal);
-      }case "vm_claim": {
+      }
+
+      case "vm_claim": {
         const ownerStillInVc = vc.members.has(meta.ownerId);
         if (ownerStillInVc) {
           return interaction.reply({
@@ -386,6 +415,7 @@ export async function handleVoiceInteraction(interaction) {
 export default {
   data,
   execute,
+  executePrefix,
   tempChannels,
   guildConfigs,
   handleVoiceStateUpdate,
