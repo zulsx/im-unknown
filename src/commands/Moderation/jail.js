@@ -1,244 +1,137 @@
-const {
-  Client,
-  GatewayIntentBits,
-  SlashCommandBuilder,
-  PermissionFlagsBits,
-  ChannelType,
-  PermissionsBitField
-} = require('discord.js');
+import { SlashCommandBuilder, PermissionFlagsBits } from 'discord.js';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
 
-// Map to store user roles prior to being jailed: Map<guildId_userId, string[]>
-const roleBackupMap = new Map();
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const DATA_FILE = path.join(__dirname, '../../jailed_users.json');
 
-// Initialize Client
-const client = new Client({
-  intents: [
-    GatewayIntentBits.Guilds,
-    GatewayIntentBits.GuildMembers
-  ]
-});
+function loadJailData() {
+    if (!fs.existsSync(DATA_FILE)) return {};
+    try {
+        return JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
+    } catch (error) {
+        console.error('Failed to read jailed_users.json:', error);
+        return {};
+    }
+}
 
-// Top-Level Slash Command Definitions
-const setupCommand = new SlashCommandBuilder()
-  .setName('jailsetup')
-  .setDescription('Create the Jail role and private Jail channel')
-  .setDefaultMemberPermissions(PermissionFlagsBits.Administrator);
+function saveJailData(data) {
+    try {
+        fs.writeFileSync(DATA_FILE, JSON.stringify(data, null, 2), 'utf8');
+    } catch (error) {
+        console.error('Failed to write jailed_users.json:', error);
+    }
+}
 
-const jailUserCommand = new SlashCommandBuilder()
-  .setName('jail')
-  .setDescription('Jail a user, strip their roles, and isolate them in the jail channel')
-  .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
-  .addUserOption(opt =>
-    opt.setName('target')
-      .setDescription('The user to jail')
-      .setRequired(true)
-  )
-  .addStringOption(opt =>
-    opt.setName('reason')
-      .setDescription('Reason for jailing')
-  );
+async function lockDownChannelsForRole(guild, jailRole) {
+    const jailChannel = guild.channels.cache.find(ch => ch.name === 'jail');
 
-const unjailUserCommand = new SlashCommandBuilder()
-  .setName('unjail')
-  .setDescription('Unjail a user and restore their previous roles')
-  .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
-  .addUserOption(opt =>
-    opt.setName('target')
-      .setDescription('The user to unjail')
-      .setRequired(true)
-  );
+    for (const [, channel] of guild.channels.cache) {
+        if (!channel.permissionOverwrites) continue;
 
-// Interaction Handler
-client.on('interactionCreate', async (interaction) => {
-  if (!interaction.isChatInputCommand()) return;
+        if (jailChannel && channel.id === jailChannel.id) {
+            await channel.permissionOverwrites.edit(guild.id, {
+                ViewChannel: false
+            }).catch(() => {});
+            await channel.permissionOverwrites.edit(jailRole.id, {
+                ViewChannel: true,
+                SendMessages: true,
+                ReadMessageHistory: true
+            }).catch(() => {});
+        } else {
+            await channel.permissionOverwrites.edit(jailRole.id, {
+                ViewChannel: false,
+                Connect: false,
+                Speak: false,
+                SendMessages: false
+            }).catch(() => {});
+        }
+    }
+}
 
-  const { commandName, guild, member } = interaction;
+export const data = new SlashCommandBuilder()
+    .setName('jail')
+    .setDescription('Jails or unjails a member and saves/restores their roles.')
+    .setDefaultMemberPermissions(PermissionFlagsBits.ModerateMembers)
+    .addUserOption(option =>
+        option
+            .setName('target')
+            .setDescription('The member to jail or unjail')
+            .setRequired(true)
+    );
 
-  if (!['jailsetup', 'jail', 'unjail'].includes(commandName)) return;
-
-  // Verify Administrator permissions explicitly
-  if (!member?.permissions.has(PermissionFlagsBits.Administrator)) {
-    return interaction.reply({
-      content: '❌ You must be an Administrator to use this command.',
-      ephemeral: true
-    });
-  }
-
-  // -------------------------------------------------------------
-  // 1. /jailsetup
-  // -------------------------------------------------------------
-  if (commandName === 'jailsetup') {
+export async function execute(interaction) {
     await interaction.deferReply({ ephemeral: true });
 
-    try {
-      // Find or create Jail role
-      let jailRole = guild.roles.cache.find(r => r.name.toLowerCase() === 'jailed');
-      if (!jailRole) {
-        jailRole = await guild.roles.create({
-          name: 'Jailed',
-          color: '#34495e',
-          reason: 'Jail system setup'
-        });
-      }
+    const guild = interaction.guild;
+    const targetUser = interaction.options.getUser('target');
+    const member = await guild.members.fetch(targetUser.id).catch(() => null);
 
-      // Find or create Jail channel
-      let jailChannel = guild.channels.cache.find(
-        c => c.name === 'jail' && c.type === ChannelType.GuildText
-      );
-      if (!jailChannel) {
-        jailChannel = await guild.channels.create({
-          name: 'jail',
-          type: ChannelType.GuildText,
-          permissionOverwrites: [
-            {
-              id: guild.roles.everyone.id,
-              deny: [PermissionsBitField.Flags.ViewChannel]
-            },
-            {
-              id: jailRole.id,
-              allow: [
-                PermissionsBitField.Flags.ViewChannel,
-                PermissionsBitField.Flags.SendMessages
-              ]
-            }
-          ]
-        });
-      }
-
-      // Hide all other channels from the Jailed role
-      await Promise.all(
-        guild.channels.cache.map(async (channel) => {
-          if (channel.id !== jailChannel.id) {
-            await channel.permissionOverwrites.edit(jailRole, {
-              ViewChannel: false
-            }).catch(() => {});
-          }
-        })
-      );
-
-      return interaction.editReply(
-        `✅ **Jail Setup Complete!** Role ${jailRole} and channel ${jailChannel} are ready.`
-      );
-    } catch (err) {
-      console.error(err);
-      return interaction.editReply(
-        '❌ Failed to complete jail setup. Check that the bot has `Manage Roles` and `Manage Channels` permissions.'
-      );
-    }
-  }
-
-  // -------------------------------------------------------------
-  // 2. /jail @target
-  // -------------------------------------------------------------
-  if (commandName === 'jail') {
-    const targetMember = interaction.options.getMember('target');
-    const reason = interaction.options.getString('reason') || 'No reason provided';
-
-    if (!targetMember) {
-      return interaction.reply({
-        content: '❌ Target member not found in this server.',
-        ephemeral: true
-      });
+    if (!member) {
+        return interaction.editReply('That user is not in this server.');
     }
 
-    const jailRole = guild.roles.cache.find(r => r.name.toLowerCase() === 'jailed');
+    if (member.id === guild.ownerId) {
+        return interaction.editReply('You cannot jail the server owner.');
+    }
+
+    if (member.id === interaction.client.user.id) {
+        return interaction.editReply('I cannot jail myself.');
+    }
+
+    const botMember = await guild.members.fetchMe();
+    if (member.roles.highest.position >= botMember.roles.highest.position) {
+        return interaction.editReply('I cannot modify that member because their highest role is equal to or above mine.');
+    }
+
+    const jailRole = guild.roles.cache.find(role => role.name.toLowerCase() === 'jailed');
     if (!jailRole) {
-      return interaction.reply({
-        content: '❌ Jail role not found. Run `/jailsetup` first.',
-        ephemeral: true
-      });
+        return interaction.editReply('Please create a role named `Jailed` in your server first.');
     }
 
-    if (targetMember.roles.cache.has(jailRole.id)) {
-      return interaction.reply({
-        content: '⚠️ That user is already jailed.',
-        ephemeral: true
-      });
+    if (jailRole.position >= botMember.roles.highest.position) {
+        return interaction.editReply('My highest role must be above the `Jailed` role.');
     }
 
-    await interaction.deferReply();
+    const jailData = loadJailData();
+    const isJailed = member.roles.cache.has(jailRole.id) || Boolean(jailData[member.id]);
 
-    try {
-      // Save existing roles (excluding @everyone and managed integration/bot roles)
-      const rolesToBackup = targetMember.roles.cache
-        .filter(role => role.id !== guild.roles.everyone.id && !role.managed)
+    if (isJailed) {
+        const savedRoleIds = jailData[member.id] || [];
+
+        await member.roles.remove(jailRole).catch(console.error);
+
+        const rolesToRestore = savedRoleIds.filter(roleId => {
+            const role = guild.roles.cache.get(roleId);
+            return role && role.id !== guild.id && role.position < botMember.roles.highest.position && !role.managed;
+        });
+
+        if (rolesToRestore.length > 0) {
+            await member.roles.add(rolesToRestore).catch(console.error);
+        }
+
+        delete jailData[member.id];
+        saveJailData(jailData);
+
+        return interaction.editReply(`**${member.user.tag}** has been unjailed and their previous roles were restored.`);
+    }
+
+    const currentRoleIds = member.roles.cache
+        .filter(role => role.id !== guild.id && role.position < botMember.roles.highest.position && !role.managed)
         .map(role => role.id);
 
-      const backupKey = `${guild.id}_${targetMember.id}`;
-      roleBackupMap.set(backupKey, rolesToBackup);
+    jailData[member.id] = currentRoleIds;
+    saveJailData(jailData);
 
-      // Strip all assignable roles and assign only the Jailed role
-      await targetMember.roles.set(
-        [jailRole.id],
-        `Jailed by ${interaction.user.tag}: ${reason}`
-      );
-
-      return interaction.editReply(
-        `🔒 **${targetMember.user.tag}** has been jailed.\n**Reason:** ${reason}`
-      );
-    } catch (err) {
-      console.error(err);
-      return interaction.editReply(
-        "❌ Failed to jail user. Make sure the bot's highest role is above the target user's highest role."
-      );
-    }
-  }
-
-  // -------------------------------------------------------------
-  // 3. /unjail @target
-  // -------------------------------------------------------------
-  if (commandName === 'unjail') {
-    const targetMember = interaction.options.getMember('target');
-
-    if (!targetMember) {
-      return interaction.reply({
-        content: '❌ Target member not found in this server.',
-        ephemeral: true
-      });
-    }
-
-    const jailRole = guild.roles.cache.find(r => r.name.toLowerCase() === 'jailed');
-    if (!jailRole) {
-      return interaction.reply({
-        content: '❌ Jail role not found.',
-        ephemeral: true
-      });
-    }
-
-    if (!targetMember.roles.cache.has(jailRole.id)) {
-      return interaction.reply({
-        content: '⚠️ That user is not currently jailed.',
-        ephemeral: true
-      });
-    }
-
-    await interaction.deferReply();
+    await lockDownChannelsForRole(guild, jailRole);
 
     try {
-      const backupKey = `${guild.id}_${targetMember.id}`;
-      const savedRoleIds = roleBackupMap.get(backupKey) || [];
-
-      if (savedRoleIds.length > 0) {
-        await targetMember.roles.set(
-          savedRoleIds,
-          `Unjailed by ${interaction.user.tag}`
-        );
-        roleBackupMap.delete(backupKey);
-      } else {
-        await targetMember.roles.remove(
-          jailRole.id,
-          `Unjailed by ${interaction.user.tag}`
-        );
-      }
-
-      return interaction.editReply(
-        `🔓 **${targetMember.user.tag}** has been unjailed and their previous roles have been restored.`
-      );
-    } catch (err) {
-      console.error(err);
-      return interaction.editReply(
-        '❌ Failed to restore roles. Some saved roles may have been deleted or sit above the bot in role hierarchy.'
-      );
+        await member.roles.set([jailRole]);
+        return interaction.editReply(`**${member.user.tag}** has been jailed. They can now only see \`#jail\`.`);
+    } catch (error) {
+        console.error('Error jailing user:', error);
+        return interaction.editReply('Failed to jail user. Check my role position and Manage Roles permission.');
     }
-  }
-});
+}
