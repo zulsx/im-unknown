@@ -1,4 +1,8 @@
-import { SlashCommandBuilder, PermissionFlagsBits } from 'discord.js';
+import {
+  SlashCommandBuilder,
+  PermissionFlagsBits,
+  ChannelType,
+} from 'discord.js';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -25,13 +29,42 @@ function saveJailData(data) {
   }
 }
 
+async function getOrCreateJailChannel(guild, jailRole) {
+  let jailChannel = guild.channels.cache.find(
+    (ch) => ch.type === ChannelType.GuildText && ch.name.toLowerCase() === 'jail'
+  );
+
+  if (!jailChannel) {
+    jailChannel = await guild.channels.create({
+      name: 'jail',
+      type: ChannelType.GuildText,
+      permissionOverwrites: [
+        {
+          id: guild.id,
+          deny: [PermissionFlagsBits.ViewChannel],
+        },
+        {
+          id: jailRole.id,
+          allow: [
+            PermissionFlagsBits.ViewChannel,
+            PermissionFlagsBits.SendMessages,
+            PermissionFlagsBits.ReadMessageHistory,
+          ],
+        },
+      ],
+    });
+  }
+
+  return jailChannel;
+}
+
 async function lockDownChannelsForRole(guild, jailRole) {
-  const jailChannel = guild.channels.cache.find((ch) => ch.name === 'jail');
+  const jailChannel = await getOrCreateJailChannel(guild, jailRole);
 
   for (const [, channel] of guild.channels.cache) {
     if (!channel.permissionOverwrites) continue;
 
-    if (jailChannel && channel.id === jailChannel.id) {
+    if (channel.id === jailChannel.id) {
       await channel.permissionOverwrites
         .edit(guild.id, { ViewChannel: false })
         .catch(() => {});
@@ -53,6 +86,8 @@ async function lockDownChannelsForRole(guild, jailRole) {
         .catch(() => {});
     }
   }
+
+  return jailChannel;
 }
 
 export const data = new SlashCommandBuilder()
@@ -93,44 +128,4 @@ export async function execute(interaction) {
   }
 
   const jailRole = guild.roles.cache.find(
-    (role) => role.name.toLowerCase() === 'jailed'
-  );
-  if (!jailRole) {
-    return interaction.editReply(
-      'Please create a role named `Jailed` in your server first.'
-    );
-  }
-
-  if (jailRole.position >= botMember.roles.highest.position) {
-    return interaction.editReply(
-      'My highest role must be above the `Jailed` role.'
-    );
-  }
-
-  const jailData = loadJailData();
-  const isJailed =
-    member.roles.cache.has(jailRole.id) || Boolean(jailData[member.id]);
-
-  if (isJailed) {
-    const savedRoleIds = jailData[member.id] || [];
-
-    await member.roles.remove(jailRole).catch(console.error);
-
-    const rolesToRestore = savedRoleIds.filter((roleId) => {
-      const role = guild.roles.cache.get(roleId);
-      return (
-        role &&
-        role.id !== guild.id &&
-        role.position < botMember.roles.highest.position &&
-        !role.managed
-      );
-    });
-
-    if (rolesToRestore.length > 0) {
-      await member.roles.add(rolesToRestore).catch(console.error);
-    }
-
-    delete jailData[member.id];
-    saveJailData(jailData);
-
-    return interaction.editReply('**ok.**');
+    (role) => role.name.toLowerCase()
