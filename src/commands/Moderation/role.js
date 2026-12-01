@@ -1,4 +1,12 @@
-import { Client, GatewayIntentBits, PermissionFlagsBits } from 'discord.js';
+import {
+  ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle,
+  Client,
+  ComponentType,
+  GatewayIntentBits,
+  PermissionFlagsBits,
+} from 'discord.js';
 
 const client = new Client({
   intents: [
@@ -11,6 +19,15 @@ const client = new Client({
 
 const PREFIX = ',';
 const COMMAND_ALIASES = ['role', 'r'];
+
+const BULK_TARGETS = {
+  all: { label: 'all members', filter: () => true },
+  everyone: { label: 'all members', filter: () => true },
+  humans: { label: 'all humans', filter: (m) => !m.user.bot },
+  human: { label: 'all humans', filter: (m) => !m.user.bot },
+  bots: { label: 'all bots', filter: (m) => m.user.bot },
+  bot: { label: 'all bots', filter: (m) => m.user.bot },
+};
 
 // Normalizes names like "# DEMONTIME" -> "demontime" for flexible matching
 function normalizeRoleName(str) {
@@ -92,6 +109,152 @@ client.on('messageCreate', async (message) => {
     return message.reply('I need the **Manage Roles** permission to assign or remove roles.');
   }
 
+  const firstArg = args[0]?.toLowerCase();
+  const bulkTarget = firstArg ? BULK_TARGETS[firstArg] : null;
+
+  // =========================================================================
+  // BULK MODE: ,r <all|humans|bots> <role>
+  // =========================================================================
+  if (bulkTarget) {
+    const rawRoleInput = args.slice(1).join(' ').trim();
+    if (!rawRoleInput) {
+      return message.reply(
+        `Usage: \`${PREFIX}${command} ${firstArg} <role>\``
+      );
+    }
+
+    await message.guild.roles.fetch();
+    const role = findMatchingRole(message.guild.roles.cache, rawRoleInput);
+
+    if (!role) {
+      return message.reply(`Could not find a role matching: **${rawRoleInput}**`);
+    }
+
+    if (role.position >= botMember.roles.highest.position) {
+      return message.reply(`That role is above or equal to my highest role: **${role.name}**`);
+    }
+
+    if (
+      role.position >= message.member.roles.highest.position &&
+      message.guild.ownerId !== message.author.id
+    ) {
+      return message.reply(`That role is above or equal to your highest role: **${role.name}**`);
+    }
+
+    await message.guild.members.fetch();
+    const eligibleMembers = [...message.guild.members.cache.values()].filter(
+      (m) => !m.user.bot || bulkTarget.filter(m)
+    ).filter(bulkTarget.filter);
+
+    if (eligibleMembers.length === 0) {
+      return message.reply(`No members found for **${bulkTarget.label}**.`);
+    }
+
+    const withRoleCount = eligibleMembers.filter((m) => m.roles.cache.has(role.id)).length;
+    const action = withRoleCount > eligibleMembers.length / 2 ? 'remove' : 'add';
+
+    const membersToUpdate = eligibleMembers.filter((m) =>
+      action === 'add' ? !m.roles.cache.has(role.id) : m.roles.cache.has(role.id)
+    );
+
+    if (membersToUpdate.length === 0) {
+      return message.reply(
+        action === 'add'
+          ? `Everyone in **${bulkTarget.label}** already has <@&${role.id}>.`
+          : `No one in **${bulkTarget.label}** has <@&${role.id}>.`
+      );
+    }
+
+    const confirmId = `bulk_role_confirm_${message.id}`;
+    const cancelId = `bulk_role_cancel_${message.id}`;
+
+    const row = new ActionRowBuilder().addComponents(
+      new ButtonBuilder()
+        .setCustomId(confirmId)
+        .setLabel('Confirm')
+        .setStyle(ButtonStyle.Danger),
+      new ButtonBuilder()
+        .setCustomId(cancelId)
+        .setLabel('Cancel')
+        .setStyle(ButtonStyle.Secondary)
+    );
+
+    const promptMessage = await message.reply({
+      content: `Are you sure you want to **${action}** <@&${role.id}> for **${bulkTarget.label}**? This can take a while.`,
+      components: [row],
+      allowedMentions: { roles: [] },
+    });
+
+    const collector = promptMessage.createMessageComponentCollector({
+      componentType: ComponentType.Button,
+      time: 60_000,
+    });
+
+    collector.on('collect', async (interaction) => {
+      if (interaction.user.id !== message.author.id) {
+        return interaction.reply({
+          content: 'Only the person who ran this command can use these buttons.',
+          ephemeral: true,
+        });
+      }
+
+      collector.stop('handled');
+
+      if (interaction.customId === cancelId) {
+        await interaction.update({
+          content: `Cancelled **${action}** <@&${role.id}> for **${bulkTarget.label}**.`,
+          components: [],
+          allowedMentions: { roles: [] },
+        });
+        return;
+      }
+
+      await interaction.update({
+        content: `Confirmed — starting to **${action}** <@&${role.id}>...`,
+        components: [],
+        allowedMentions: { roles: [] },
+      });
+
+      let updatedCount = 0;
+
+      for (const member of membersToUpdate) {
+        try {
+          if (action === 'add') {
+            await member.roles.add(role);
+          } else {
+            await member.roles.remove(role);
+          }
+          updatedCount++;
+        } catch (err) {
+          console.error(`Failed to ${action} ${role.name} for ${member.user.tag}:`, err);
+        }
+      }
+
+      await promptMessage.edit({
+        content: `Updated **${updatedCount}** members with <@&${role.id}>.`,
+        components: [],
+        allowedMentions: { roles: [] },
+      });
+    });
+
+    collector.on('end', async (_collected, reason) => {
+      if (reason === 'time') {
+        await promptMessage
+          .edit({
+            content: 'Confirmation timed out.',
+            components: [],
+            allowedMentions: { roles: [] },
+          })
+          .catch(() => {});
+      }
+    });
+
+    return;
+  }
+
+  // =========================================================================
+  // SINGLE USER MODE: ,r @user <role1, role2, ...>
+  // =========================================================================
   const userMatch = args[0]?.match(/^<@!?(\d+)>$|^(\d+)$/);
   const targetId = userMatch?.[1] || userMatch?.[2];
   const targetMember =
@@ -101,7 +264,7 @@ client.on('messageCreate', async (message) => {
   const rawRoleInput = args.slice(1).join(' ').trim();
   if (!targetMember || !rawRoleInput) {
     return message.reply(
-      `Usage: \`${PREFIX}role @user <role1, role2, ...>\` or \`${PREFIX}r @user <role1, role2, ...>\``
+      `Usage: \`${PREFIX}role @user <role1, role2, ...>\` or \`${PREFIX}r <all|humans|bots> <role>\``
     );
   }
 
