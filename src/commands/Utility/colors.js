@@ -116,7 +116,7 @@ function buildDescription(guild) {
     '────────────────────────',
     ...lines,
     '────────────────────────',
-    'riot',
+    'unknown',
   ].join('\n');
 }
 
