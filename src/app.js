@@ -5,6 +5,7 @@ import express from 'express';
 import cron from 'node-cron';
 
 import config from './config/application.js';
+import { db as pgPool } from './db/pg.js';
 import { initializeDatabase } from './utils/database.js';
 import { getGuildConfig } from './services/config/guildConfig.js';
 import { getServerCounters, saveServerCounters, updateCounter } from './services/serverstatsService.js';
@@ -48,6 +49,7 @@ class TitanBot extends Client {
     this.modals = new Collection();
     this.cooldowns = new Collection();
     this.db = null;
+    this.pgPool = pgPool;
     this.rest = new REST({ version: '10' }).setToken(config.bot.token);
   }
 
@@ -80,6 +82,13 @@ class TitanBot extends Client {
       startupLog('Initializing database...');
       const dbInstance = await initializeDatabase();
       this.db = dbInstance.db;
+
+      try {
+        await this.pgPool.query('SELECT 1');
+        startupLog('✅ Direct pg pool ping succeeded');
+      } catch (pgError) {
+        logger.warn(`Direct pg pool check failed (check DATABASE_URL / src/db/pg.js): ${pgError.message}`);
+      }
 
       const dbStatus = this.db.getStatus();
       if (dbStatus.isDegraded) {
@@ -180,7 +189,9 @@ class TitanBot extends Client {
       times.push(now);
       requestCounts.set(ip, times);
       next();
-    });app.get('/health', (req, res) => {
+    });
+
+    app.get('/health', (req, res) => {
       const dbStatus = this.db?.getStatus?.() || { isDegraded: 'unknown' };
       const status = {
         status: 'healthy',
@@ -382,6 +393,14 @@ class TitanBot extends Client {
           }
         } catch (error) {
           logger.warn('Error closing database pool:', error.message);
+        }
+      } else if (this.pgPool) {
+        logger.info('Closing direct pg pool...');
+        try {
+          await this.pgPool.end();
+          logger.info('✅ Direct pg pool closed');
+        } catch (error) {
+          logger.warn('Error closing direct pg pool:', error.message);
         }
       }
 
