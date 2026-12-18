@@ -28,16 +28,15 @@ export async function readGuildConfig(client, guildId, context = {}) {
         }
 
         if (typeof client.db.isAvailable === 'function' && !client.db.isAvailable()) {
-            logger.warn(`PostgreSQL unavailable for readGuildConfig in guild ${guildId}`, {
+            logger.warn(`PostgreSQL reported unavailable before readGuildConfig; attempting read`, {
                 traceId: context.traceId,
                 guildId,
             });
-            return normalizeGuildConfig({}, GUILD_CONFIG_DEFAULTS);
         }
 
         const rawConfig = await client.db.get(getGuildConfigKey(guildId), null);
 
-        if (rawConfig === null) {
+        if (rawConfig === null || rawConfig === undefined) {
             return normalizeGuildConfig({}, GUILD_CONFIG_DEFAULTS);
         }
 
@@ -64,6 +63,15 @@ export async function writeGuildConfig(client, guildId, config, context = {}) {
             'Database client unavailable for guild config write',
             ErrorTypes.DATABASE,
             'Failed to save server configuration. The database is unavailable.',
+            { guildId, ...context },
+        );
+    }
+
+    if (typeof client.db.isAvailable === 'function' && !client.db.isAvailable()) {
+        throw createError(
+            'PostgreSQL unavailable for guild config write',
+            ErrorTypes.DATABASE,
+            'Failed to save server configuration. PostgreSQL is currently unavailable.',
             { guildId, ...context },
         );
     }
