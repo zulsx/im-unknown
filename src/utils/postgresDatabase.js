@@ -22,23 +22,36 @@ import {
 } from './database/schema.js';
 
 function normalizeTimestampInput(value, fallback = new Date()) {
+    if (value === null || value === undefined || value === '') {
+        return fallback;
+    }
+
     if (value instanceof Date && !Number.isNaN(value.getTime())) {
         return value;
     }
 
-    const numericValue = typeof value === 'string' && /^[0-9]+$/.test(value)
-        ? Number(value)
-        : Number(value);
+    const numericValue = typeof value === 'number'
+        ? value
+        : (typeof value === 'string' && /^-?[0-9]+$/.test(value.trim()) ? Number(value.trim()) : NaN);
 
     if (Number.isFinite(numericValue) && numericValue >= 0) {
-        const date = new Date(numericValue);
-        if (!Number.isNaN(date.getTime())) {
+        const ms = numericValue < 1e12 ? numericValue * 1000 : numericValue;
+        const date = new Date(ms);
+        const year = date.getUTCFullYear();
+        if (!Number.isNaN(date.getTime()) && year >= 1970 && year <= 9999) {
             return date;
         }
     }
 
     const parsedDate = new Date(value);
-    return !Number.isNaN(parsedDate.getTime()) ? parsedDate : fallback;
+    if (!Number.isNaN(parsedDate.getTime())) {
+        const year = parsedDate.getUTCFullYear();
+        if (year >= 1970 && year <= 9999) {
+            return parsedDate;
+        }
+    }
+
+    return fallback;
 }
 
 class PostgreSQLDatabase {
@@ -343,7 +356,9 @@ class PostgreSQLDatabase {
         } catch (error) {
             logger.warn('Error creating audit triggers:', error.message);
         }
-    }async _getTempValue(key, defaultValue = null) {
+    }
+
+    async _getTempValue(key, defaultValue = null) {
         const result = await this.pool.query(
             `SELECT value FROM ${pgConfig.tables.temp_data} WHERE key = $1 AND (expires_at IS NULL OR expires_at > NOW())`,
             [key],
@@ -669,11 +684,15 @@ class PostgreSQLDatabase {
                     );
                     if (userLevelResult.rows.length === 0) return defaultValue;
                     const levelRow = userLevelResult.rows[0];
+                    const lastMsgDate = levelRow.last_message ? new Date(levelRow.last_message) : null;
+                    const lastMessage = lastMsgDate && !Number.isNaN(lastMsgDate.getTime())
+                        ? lastMsgDate.getTime()
+                        : (Number(levelRow.last_message) || 0);
                     return {
                         xp: Number(levelRow.xp) || 0,
                         level: Number(levelRow.level) || 0,
                         totalXp: Number(levelRow.total_xp) || 0,
-                        lastMessage: Number(levelRow.last_message) || 0,
+                        lastMessage,
                         rank: Number(levelRow.rank) || 0,
                     };
                 }
@@ -729,7 +748,9 @@ class PostgreSQLDatabase {
             logger.error(`Error getting structured data for ${parsedKey.fullKey}:`, error);
             return defaultValue;
         }
-    }async setStructuredData(parsedKey, value, ttl) {
+    }
+
+    async setStructuredData(parsedKey, value, ttl) {
         try {
             switch (parsedKey.type) {
                 case 'guild_config':
@@ -788,7 +809,12 @@ class PostgreSQLDatabase {
                         await this.pool.query(
                             `INSERT INTO ${pgConfig.tables.giveaways} (guild_id, message_id, data, ends_at)
                              VALUES ($1, $2, $3, $4)`,
-                            [parsedKey.guildId, giveaway.messageId, giveaway, giveaway.endsAt ? new Date(giveaway.endsAt) : null]
+                            [
+                                parsedKey.guildId,
+                                giveaway.messageId,
+                                giveaway,
+                                giveaway.endsAt ? normalizeTimestampInput(giveaway.endsAt, null) : null,
+                            ]
                         );
                     }
                     return true;
@@ -827,6 +853,11 @@ class PostgreSQLDatabase {
 
                 case 'user_level': {
                     const data = value || {};
+                    const rawLastMessage = data.lastMessage ?? data.last_message;
+                    const lastMessage = rawLastMessage
+                        ? normalizeTimestampInput(rawLastMessage, null)
+                        : null;
+
                     await this.pool.query(
                         `INSERT INTO ${pgConfig.tables.guilds} (id, created_at)
                          VALUES ($1, CURRENT_TIMESTAMP)
@@ -855,7 +886,7 @@ class PostgreSQLDatabase {
                             Number(data.xp) || 0,
                             Number(data.level) || 0,
                             Number(data.totalXp ?? data.total_xp) || 0,
-                            Number(data.lastMessage ?? data.last_message) || 0,
+                            lastMessage,
                             Number(data.rank) || 0,
                         ]
                     );
@@ -895,7 +926,7 @@ class PostgreSQLDatabase {
                     const data = value || {};
                     const expiresAt = ttl
                         ? new Date(Date.now() + ttl * 1000)
-                        : (data.expiresAt ? new Date(data.expiresAt) : null);
+                        : (data.expiresAt ? normalizeTimestampInput(data.expiresAt, null) : null);
                     await this.pool.query(
                         `INSERT INTO ${pgConfig.tables.guilds} (id, created_at)
                          VALUES ($1, CURRENT_TIMESTAMP)
